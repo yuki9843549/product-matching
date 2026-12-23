@@ -1,0 +1,20 @@
+# Python
+venv/
+__pycache__/
+
+# AIモデル（容量が大きいため、READMEの手順で作成する）
+models/
+app/assets/
+
+# 途中の結果（最終評価の成績だけを公開する）
+output/*
+!output/final_test.csv
+
+# C#
+bin/
+obj/
+.vs/
+*.user
+
+# アプリで保存した照合結果
+照合結果_*.csv

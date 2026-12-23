@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyTitle>商品名照合</AssemblyTitle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ProductMatcher.Core\ProductMatcher.Core.csproj" />
+  </ItemGroup>
+
+  <!-- AIモデルなどを、実行ファイルの隣の assets フォルダにコピーする -->
+  <ItemGroup>
+    <None Include="..\assets\product-matcher.onnx;..\assets\tokenizer.json;..\assets\products.csv;..\assets\settings.json"
+          Link="assets\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,83 @@
+// C#の処理がPythonと同じ結果になるかを確かめるプログラム。
+// 使い方（product-matchingフォルダで）: dotnet run --project app/ProductMatcher.Check
+
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using ProductMatcher.Core;
+
+Console.OutputEncoding = Encoding.UTF8;
+
+var assets = Path.Combine(Directory.GetCurrentDirectory(), "app", "assets");
+if (!File.Exists(Path.Combine(assets, "match_cases.json")))
+{
+    Console.WriteLine($"[エラー] 確認用のファイルがありません: {assets}");
+    Console.WriteLine("product-matchingフォルダで、先に python scripts\\export_app_data.py を実行してください。");
+    return 1;
+}
+var isTokenizerOk = CheckTokenizer();
+var isMatchOk = CheckMatching();
+return isTokenizerOk && isMatchOk ? 0 : 1;
+
+List<T> LoadCases<T>(string name) => JsonSerializer.Deserialize<List<T>>(
+    File.ReadAllText(Path.Combine(assets, name)),
+    new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+
+bool CheckTokenizer()
+{
+    var tokenizer = new UnigramTokenizer(Path.Combine(assets, "tokenizer.json"));
+    var cases = LoadCases<TokenizerCase>("tokenizer_cases.json");
+    var wrong = cases.Where(c => !tokenizer.Encode(c.Text).SequenceEqual(c.Ids)).ToList();
+    Console.WriteLine("=== 文章を区切る処理 ===");
+    Console.WriteLine($"Pythonと一致: {cases.Count - wrong.Count}/{cases.Count}件");
+    foreach (var item in wrong.Take(5))
+    {
+        Console.WriteLine($"  違う文章: {item.Text}");
+    }
+    return wrong.Count == 0;
+}
+
+bool CheckMatching()
+{
+    var watch = Stopwatch.StartNew();
+    using var engine = MatchEngine.Load(assets);
+    var loadSeconds = watch.Elapsed.TotalSeconds;
+
+    var cases = LoadCases<MatchCase>("match_cases.json");
+    watch.Restart();
+    var results = engine.Match(cases.Select(c => c.Text).ToList());
+    var matchSeconds = watch.Elapsed.TotalSeconds;
+
+    var wrong = new List<(MatchCase Case, MatchResult Result)>();
+    var maxDifference = 0.0;
+    foreach (var (item, result) in cases.Zip(results))
+    {
+        var difference = Math.Abs(item.Score - result.TopScore);
+        maxDifference = Math.Max(maxDifference, difference);
+        var isSame = item.Decision.Equals(result.Decision.ToString(), StringComparison.OrdinalIgnoreCase)
+            && difference < 0.001
+            && (result.Candidates.Count == 0 || item.BestCodes.Contains(result.Candidates[0].Product.Code));
+        if (!isSame)
+        {
+            wrong.Add((item, result));
+        }
+    }
+
+    Console.WriteLine("\n=== 商品の照合（ルール＋AI） ===");
+    Console.WriteLine($"Pythonと一致: {cases.Count - wrong.Count}/{cases.Count}件（点数の差の最大 {maxDifference:F6}）");
+    foreach (var (item, result) in wrong.Take(5))
+    {
+        Console.WriteLine($"  違う注文: {item.Text}");
+        Console.WriteLine($"    Python: {item.Decision} {item.Score:F4} {string.Join(",", item.BestCodes)}");
+        Console.WriteLine($"    C#    : {result.Decision} {result.TopScore:F4} {result.Candidates.FirstOrDefault()?.Product.Code}");
+    }
+    Console.WriteLine($"準備: {loadSeconds:F1}秒 / {cases.Count}件の照合: {matchSeconds:F1}秒");
+    if (wrong.Count == 0)
+    {
+        Console.WriteLine("C#とPythonの照合結果が完全に一致しました！");
+    }
+    return wrong.Count == 0;
+}
+
+internal sealed record TokenizerCase(string Text, int[] Ids);
+internal sealed record MatchCase(string Text, double Score, string Decision, string[] BestCodes);
