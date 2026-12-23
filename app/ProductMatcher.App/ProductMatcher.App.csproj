@@ -15,7 +15,7 @@
 
   <!-- AIモデルなどを、実行ファイルの隣の assets フォルダにコピーする -->
   <ItemGroup>
-    <None Include="..\assets\product-matcher.onnx;..\assets\tokenizer.json;..\assets\products.csv;..\assets\settings.json"
+    <None Include="..\assets\product-matcher.onnx;..\assets\product-search.onnx;..\assets\tokenizer.json;..\assets\products.csv;..\assets\category_descriptions.csv;..\assets\settings.json"
           Link="assets\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

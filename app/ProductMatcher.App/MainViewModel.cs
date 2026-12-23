@@ -53,6 +53,7 @@ public sealed class MainViewModel : Observable, IDisposable
     private bool _isBusy = true;
     private string _message = "AIモデルを準備しています…";
     private StatusFilter _selectedFilter;
+    private OrderRow? _selectedRow;
 
     public MainViewModel(IDialogs dialogs)
     {
@@ -63,12 +64,18 @@ public sealed class MainViewModel : Observable, IDisposable
         SampleCommand = new Command(() => MatchAsync(SampleOrders), CanStart);
         SaveCommand = new Command(SaveAsync, () => CanStart() && _rows.Count > 0);
         _commands = [PasteCommand, OpenCommand, SampleCommand, SaveCommand];
+        Search = new SearchViewModel(product =>
+        {
+            _selectedRow?.Choose(product);
+            return _selectedRow is not null;
+        });
     }
 
     public Command PasteCommand { get; }
     public Command OpenCommand { get; }
     public Command SampleCommand { get; }
     public Command SaveCommand { get; }
+    public SearchViewModel Search { get; }
 
     public ObservableCollection<OrderRow> VisibleRows { get; } = [];
 
@@ -85,6 +92,19 @@ public sealed class MainViewModel : Observable, IDisposable
             if (value is not null && Set(ref _selectedFilter, value))
             {
                 ShowRows();
+            }
+        }
+    }
+
+    /// <summary>一覧で選んでいる行。検索で見つけた商品は、この行に設定する。</summary>
+    public OrderRow? SelectedRow
+    {
+        get => _selectedRow;
+        set
+        {
+            if (Set(ref _selectedRow, value))
+            {
+                Search.SetTarget(value);
             }
         }
     }
@@ -110,7 +130,10 @@ public sealed class MainViewModel : Observable, IDisposable
     {
         try
         {
-            _engine = await Task.Run(() => MatchEngine.Load(assetsFolder));
+            var engine = Task.Run(() => MatchEngine.Load(assetsFolder));
+            var search = Task.Run(() => ProductSearch.Load(assetsFolder));
+            _engine = await engine;
+            Search.Start(await search);
             Message = "準備ができました。注文を貼り付けるか、CSVを開いてください。";
         }
         catch (Exception e)
@@ -165,7 +188,11 @@ public sealed class MainViewModel : Observable, IDisposable
         IsBusy = false;
     }
 
-    public void Dispose() => _engine?.Dispose();
+    public void Dispose()
+    {
+        _engine?.Dispose();
+        Search.Dispose();
+    }
 
     private bool CanStart() => !_isBusy && _engine is not null;
 
@@ -223,6 +250,10 @@ public sealed class MainViewModel : Observable, IDisposable
         foreach (var row in _rows.Where(r => _selectedFilter.Name == All || r.Status == _selectedFilter.Name))
         {
             VisibleRows.Add(row);
+        }
+        if (_selectedRow is not null && !VisibleRows.Contains(_selectedRow))
+        {
+            SelectedRow = null;
         }
         UpdateCounts();
         RefreshState();

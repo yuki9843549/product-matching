@@ -9,7 +9,7 @@ using ProductMatcher.Core;
 Console.OutputEncoding = Encoding.UTF8;
 
 var assets = Path.Combine(Directory.GetCurrentDirectory(), "app", "assets");
-if (!File.Exists(Path.Combine(assets, "match_cases.json")))
+if (!File.Exists(Path.Combine(assets, "search_cases.json")))
 {
     Console.WriteLine($"[エラー] 確認用のファイルがありません: {assets}");
     Console.WriteLine("product-matchingフォルダで、先に python scripts\\export_app_data.py を実行してください。");
@@ -17,7 +17,8 @@ if (!File.Exists(Path.Combine(assets, "match_cases.json")))
 }
 var isTokenizerOk = CheckTokenizer();
 var isMatchOk = CheckMatching();
-return isTokenizerOk && isMatchOk ? 0 : 1;
+var isSearchOk = CheckSearch();
+return isTokenizerOk && isMatchOk && isSearchOk ? 0 : 1;
 
 List<T> LoadCases<T>(string name) => JsonSerializer.Deserialize<List<T>>(
     File.ReadAllText(Path.Combine(assets, name)),
@@ -79,5 +80,32 @@ bool CheckMatching()
     return wrong.Count == 0;
 }
 
+bool CheckSearch()
+{
+    using var search = ProductSearch.Load(assets);
+    var cases = LoadCases<SearchCase>("search_cases.json");
+    var watch = Stopwatch.StartNew();
+    var differences = cases.Select(c =>
+    {
+        var scores = search.ScoreCategories(c.Text);
+        return c.Scores.Max(s => Math.Abs(s.Value - scores[s.Key]));
+    }).ToList();
+    var seconds = watch.Elapsed.TotalSeconds;
+    var same = differences.Count(d => d < 0.001);
+
+    Console.WriteLine("\n=== 商品の検索（AI＋文字の近さ） ===");
+    Console.WriteLine($"Pythonと一致: {same}/{cases.Count}件（点数の差の最大 {differences.Max():F6}）");
+    Console.WriteLine($"検索1回の時間: 平均{seconds / cases.Count * 1000:F0}ミリ秒");
+    foreach (var text in new[] { "貼るやつ ピンク", "付箋 黄", "VW5469", "サインするやつ" })
+    {
+        var result = search.Search(text);
+        Console.WriteLine($"  例「{text}」: " + (result.Products.Count > 0
+            ? $"{result.Products.Count}件（{result.Products[0].Name} など）"
+            : "もしかして " + string.Join(" / ", result.Suggestions.Select(s => $"{s.NextText}（{s.Count}件）"))));
+    }
+    return same == cases.Count;
+}
+
 internal sealed record TokenizerCase(string Text, int[] Ids);
 internal sealed record MatchCase(string Text, double Score, string Decision, string[] BestCodes);
+internal sealed record SearchCase(string Text, Dictionary<string, double> Scores);

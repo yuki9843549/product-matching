@@ -1,11 +1,14 @@
 """C#のアプリで使うファイルを app/assets/ にまとめるツール。
 
-出力 : app/assets/product-matcher.onnx  … 変換済みのAIモデル
+出力 : app/assets/product-matcher.onnx  … 注文の照合に使うAIモデル
+       app/assets/product-search.onnx   … 商品の検索に使うAIモデル
        app/assets/tokenizer.json        … 文章を区切るための単語一覧（モデルに付属）
        app/assets/products.csv          … 商品マスター
+       app/assets/category_descriptions.csv … 商品の種類ごとの説明文（検索に使う）
        app/assets/settings.json         … 「該当なし」の境目、色の辞書などの設定
        app/assets/tokenizer_cases.json  … C#版の確認用：文章と番号の組
        app/assets/match_cases.json      … C#版の確認用：注文とPythonの答えの組
+       app/assets/search_cases.json     … C#版の確認用：検索語とPythonの答えの組
 
 使い方: python scripts/export_app_data.py
 """
@@ -23,9 +26,11 @@ from ai_match import (
 )
 from baseline import COLOR_WORDS
 from common import (
-    DATA_DIR, PROJECT_DIR, choose_threshold, load_products, load_queries, normalize, run,
+    DATA_DIR, PROJECT_DIR, choose_threshold, load_products, load_queries, normalize,
+    read_csv, run,
 )
-from export_onnx import ONNX_PATH
+from export_onnx import ONNX_PATH, SEARCH_ONNX_PATH
+from search_eval import TEXT_WEIGHT, category_documents, search_scores
 
 ASSETS_DIR = PROJECT_DIR / "app" / "assets"
 # この点数より低い商品は仕様が食い違っているので、候補として見せない
@@ -59,6 +64,17 @@ def make_tokenizer_cases(products):
     ]
 
 
+def make_search_cases():
+    """検索語ごとの、種類の点数を記録する。"""
+    names, documents = zip(*category_documents())
+    texts = [q["text"] for q in read_csv("search_val.csv") + read_csv("search_test.csv")]
+    scores = search_scores(load_model(), documents, [normalize(t) for t in texts])
+    return [
+        {"text": t, "scores": {n: float(s) for n, s in zip(names, row)}}
+        for t, row in zip(texts, scores)
+    ]
+
+
 def decide(score, threshold):
     """アプリでの扱いを決める。auto=自動で入力、review=人が候補から選ぶ、none=該当なし"""
     if score >= threshold:
@@ -67,12 +83,15 @@ def decide(score, threshold):
 
 
 def main():
-    if not ONNX_PATH.exists():
+    if not (ONNX_PATH.exists() and SEARCH_ONNX_PATH.exists()):
         sys.exit("[エラー] ONNXモデルがありません。先に export_onnx.py を実行してください。")
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ONNX_PATH, ASSETS_DIR / "product-matcher.onnx")
+    shutil.copyfile(SEARCH_ONNX_PATH, ASSETS_DIR / "product-search.onnx")
     shutil.copyfile(TUNED_DIR / "tokenizer.json", ASSETS_DIR / "tokenizer.json")
     shutil.copyfile(DATA_DIR / "products.csv", ASSETS_DIR / "products.csv")
+    shutil.copyfile(DATA_DIR / "category_descriptions.csv",
+                    ASSETS_DIR / "category_descriptions.csv")
 
     products = load_products()
     write_json("tokenizer_cases.json", make_tokenizer_cases(products))
@@ -98,10 +117,13 @@ def main():
         print(f"{name}: 自動 {counts['auto']}件 / 人が確認 {counts['review']}件"
               f" / 該当なし {counts['none']}件")
     write_json("match_cases.json", cases)
+    search_cases = make_search_cases()
+    write_json("search_cases.json", search_cases)
+    print(f"検索の確認用: {len(search_cases)}件")
     write_json("settings.json", {
         "threshold": threshold, "conflictLine": CONFLICT_LINE,
         "queryPrefix": QUERY_PREFIX, "documentPrefix": DOCUMENT_PREFIX,
-        "colorWords": COLOR_WORDS,
+        "searchTextWeight": TEXT_WEIGHT, "colorWords": COLOR_WORDS,
     })
     print(f"境目の点数: {threshold:.4f}\n保存先: {ASSETS_DIR}")
 

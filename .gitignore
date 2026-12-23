@@ -9,6 +9,7 @@ app/assets/
 # 途中の結果（最終評価の成績だけを公開する）
 output/*
 !output/final_test.csv
+!output/search_test.csv
 
 # C#
 bin/

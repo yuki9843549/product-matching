@@ -55,6 +55,21 @@ public sealed class OrderRow(int number, string text) : Observable
         }
     }
 
+    /// <summary>検索で見つけた商品を、この行に設定する。</summary>
+    public void Choose(Product product)
+    {
+        var choice = Choices.FirstOrDefault(c => c.Product?.Code == product.Code);
+        if (choice is null)
+        {
+            choice = new Choice(product, null);
+            // 「該当なし」は、いつも一番下に置く
+            Choices = [.. Choices.Where(c => c.Product is not null), choice, new Choice(null, null)];
+        }
+        _selected = choice;
+        _isConfirmed = true;
+        RaiseAll();
+    }
+
     public void Apply(MatchResult result)
     {
         _result = result;

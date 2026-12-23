@@ -18,13 +18,14 @@ public sealed class MatchEngine : IDisposable
     private readonly TextSimilarity _nameSimilarity;
     private readonly float[][] _productVectors;
     private readonly Dictionary<string, List<int>> _models = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _toColor = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _toColor;
 
     public MatchEngine(IReadOnlyList<Product> products, MatcherSettings settings, OnnxEmbedder embedder)
     {
         _products = products;
         _settings = settings;
         _embedder = embedder;
+        _toColor = settings.MakeColorTable();
         _specChecker = new SpecChecker(products);
         _nameSimilarity = new TextSimilarity(
             products.Select(p => TextNormalizer.Normalize(p.Name)).ToList());
@@ -40,13 +41,6 @@ public sealed class MatchEngine : IDisposable
                     _models[model] = list = [];
                 }
                 list.Add(i);
-            }
-        }
-        foreach (var (color, words) in settings.ColorWords)
-        {
-            foreach (var word in words)
-            {
-                _toColor[word] = color;
             }
         }
 
@@ -114,8 +108,7 @@ public sealed class MatchEngine : IDisposable
 
     private MatchResult MatchByMeaning(Order order, float[] vector)
     {
-        // 長さ1のベクトルどうしの掛け算が、意味の近さ（コサイン類似度）になる
-        var scores = _productVectors.Select(product => (double)Dot(vector, product)).ToArray();
+        var scores = _productVectors.Select(product => (double)VectorMath.Dot(vector, product)).ToArray();
         ApplyColorPenalty(scores, order.Color);
         var conflicts = _specChecker.FindConflicts(order.Clean);
         for (var i = 0; i < scores.Length; i++)
@@ -151,16 +144,6 @@ public sealed class MatchEngine : IDisposable
         var candidates = decision == MatchDecision.None ? [] : order.Where(canShow)
             .Take(MaxCandidates).Select(i => new Candidate(_products[i], scores[i])).ToArray();
         return new MatchResult(text, decision, candidates, top, usedModel);
-    }
-
-    private static float Dot(float[] a, float[] b)
-    {
-        var sum = 0f;
-        for (var i = 0; i < a.Length; i++)
-        {
-            sum += a[i] * b[i];
-        }
-        return sum;
     }
 
     public void Dispose() => _embedder.Dispose();

@@ -1,5 +1,7 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using Microsoft.Win32;
 
 namespace ProductMatcher.App;
@@ -17,6 +19,17 @@ public partial class MainWindow : Window, IDialogs
         Loaded += async (_, _) =>
             await _viewModel.LoadAsync(Path.Combine(AppContext.BaseDirectory, "assets"));
         Closed += (_, _) => _viewModel.Dispose();
+    }
+
+    private void OnProductDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        // 余白やスクロールバーのダブルクリックでは設定しない
+        var isOnItem = e.OriginalSource is DependencyObject source
+            && ItemsControl.ContainerFromElement((ListBox)sender, source) is ListBoxItem;
+        if (isOnItem && _viewModel.Search.AssignCommand.CanExecute(null))
+        {
+            _viewModel.Search.AssignCommand.Execute(null);
+        }
     }
 
     public string? AskOpenPath()
