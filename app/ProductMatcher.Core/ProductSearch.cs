@@ -5,7 +5,8 @@ namespace ProductMatcher.Core;
 /// <summary>検索語に近い商品の種類。</summary>
 /// <param name="NextText">この種類を選んだときに、検索窓に入れる言葉。</param>
 /// <param name="Count">NextTextで見つかる商品の数。</param>
-public sealed record CategorySuggestion(string Category, string NextText, int Count);
+/// <param name="IsLearned">前に同じような言葉で選ばれた種類か。</param>
+public sealed record CategorySuggestion(string Category, string NextText, int Count, bool IsLearned);
 
 /// <summary>検索結果。商品が見つからないときだけ、近い種類をSuggestionsに入れる。</summary>
 public sealed record SearchResult(
@@ -14,11 +15,14 @@ public sealed record SearchResult(
 /// <summary>
 /// 商品マスターを言葉で探す。
 /// まず商品名などに言葉が含まれる商品を探し、なければAIで意味の近い種類を出す。
+/// 前に選ばれた種類は覚えておき、同じ言葉や似た言葉で探したときに上に出す。
 /// （AIの点数は search_eval.py の search_scores と同じ）
 /// </summary>
 public sealed class ProductSearch : IDisposable
 {
     private const int MaxSuggestions = 3;
+    // 覚えた言葉と「似ている」とみなす境目。低くすると、関係のない検索にも影響する
+    private const double SimilarLine = 0.94;
 
     private readonly IReadOnlyList<Product> _products;
     private readonly string[] _productTexts;
@@ -28,10 +32,13 @@ public sealed class ProductSearch : IDisposable
     private readonly TextSimilarity _textSimilarity;
     private readonly float[][] _categoryVectors;
     private readonly Dictionary<string, string> _toColor;
+    private readonly SearchMemory _memory;
+    private readonly Dictionary<string, float[]> _memoryVectors = new(StringComparer.Ordinal);
+    private readonly object _memoryLock = new();
 
     public ProductSearch(
         IReadOnlyList<Product> products, IReadOnlyList<(string Category, string Description)> categories,
-        MatcherSettings settings, OnnxEmbedder embedder)
+        MatcherSettings settings, OnnxEmbedder embedder, SearchMemory memory)
     {
         _products = products;
         _settings = settings;
@@ -50,10 +57,18 @@ public sealed class ProductSearch : IDisposable
         _textSimilarity = new TextSimilarity(documents);
         _categoryVectors = embedder.Embed(
             documents.Select(d => settings.DocumentPrefix + d).ToList());
+
+        _memory = memory;
+        var learned = memory.Entries.Select(e => e.Query).Distinct().ToList();
+        foreach (var (query, vector) in learned.Zip(EmbedQueries(learned)))
+        {
+            _memoryVectors[query] = vector;
+        }
     }
 
     /// <summary>assetsフォルダのファイルから、検索の準備をする。</summary>
-    public static ProductSearch Load(string assetsFolder)
+    /// <param name="memoryPath">選んだ結果を覚えておくファイル。nullなら保存しない。</param>
+    public static ProductSearch Load(string assetsFolder, string? memoryPath = null)
     {
         var rows = CsvReader.Read(File.ReadAllText(
             Path.Combine(assetsFolder, "category_descriptions.csv"), Encoding.UTF8));
@@ -63,7 +78,20 @@ public sealed class ProductSearch : IDisposable
             MatcherSettings.Load(Path.Combine(assetsFolder, "settings.json")),
             new OnnxEmbedder(
                 Path.Combine(assetsFolder, "product-search.onnx"),
-                Path.Combine(assetsFolder, "tokenizer.json")));
+                Path.Combine(assetsFolder, "tokenizer.json")),
+            new SearchMemory(memoryPath));
+    }
+
+    /// <summary>覚えている言葉の数。</summary>
+    public int LearnedCount
+    {
+        get
+        {
+            lock (_memoryLock)
+            {
+                return _memory.Entries.Select(e => e.Query).Distinct().Count();
+            }
+        }
     }
 
     public SearchResult Search(string text)
@@ -79,11 +107,43 @@ public sealed class ProductSearch : IDisposable
             : new SearchResult([], Suggest(words));
     }
 
-    /// <summary>種類ごとの点数。PythonとC#の結果を比べるときにも使う。</summary>
+    /// <summary>この検索語で選ばれた種類を覚える。</summary>
+    public void Remember(string text, string category)
+    {
+        var query = GetMeaning(TextNormalizer.SplitWords(TextNormalizer.Normalize(text)));
+        if (query.Length == 0)
+        {
+            return;
+        }
+        var vector = EmbedQueries([query])[0];
+        lock (_memoryLock)
+        {
+            _memoryVectors[query] = vector;
+            _memory.Add(query, category);
+        }
+    }
+
+    public void ForgetAll()
+    {
+        lock (_memoryLock)
+        {
+            _memoryVectors.Clear();
+            _memory.Clear();
+        }
+    }
+
+    /// <summary>種類ごとの点数（覚えた結果は含まない）。PythonとC#の結果を比べるときにも使う。</summary>
     public IReadOnlyDictionary<string, double> ScoreCategories(string text)
     {
         var clean = TextNormalizer.Normalize(text);
-        var vector = _embedder.Embed([_settings.QueryPrefix + clean])[0];
+        return ScoreCategories(clean, EmbedQueries([clean])[0]);
+    }
+
+    private float[][] EmbedQueries(IReadOnlyList<string> queries) =>
+        _embedder.Embed(queries.Select(q => _settings.QueryPrefix + q).ToList());
+
+    private Dictionary<string, double> ScoreCategories(string clean, float[] vector)
+    {
         var textScores = _textSimilarity.GetScores(clean);
         return Enumerable.Range(0, _categories.Length).ToDictionary(
             i => _categories[i],
@@ -100,14 +160,48 @@ public sealed class ProductSearch : IDisposable
 
     private List<CategorySuggestion> Suggest(string[] words)
     {
-        // 色は種類を決める手がかりにならないので、AIには渡さない
-        var meaning = words.Where(w => !_settings.ColorWords.ContainsKey(w) && !_toColor.ContainsKey(w))
-            .DefaultIfEmpty(string.Join(' ', words));
-        return ScoreCategories(string.Join(' ', meaning)).OrderByDescending(s => s.Value)
-            .Take(MaxSuggestions).Select(s => MakeSuggestion(s.Key, words)).ToList();
+        var meaning = GetMeaning(words);
+        var vector = EmbedQueries([meaning])[0];
+        var bonuses = GetLearnedBonuses(vector);
+        return ScoreCategories(meaning, vector)
+            .OrderByDescending(s => s.Value + bonuses.GetValueOrDefault(s.Key))
+            .Take(MaxSuggestions)
+            .Select(s => MakeSuggestion(s.Key, words, bonuses.ContainsKey(s.Key))).ToList();
     }
 
-    private CategorySuggestion MakeSuggestion(string category, string[] words)
+    /// <summary>色は種類を決める手がかりにならないので除く。色だけなら、そのまま使う。</summary>
+    private string GetMeaning(string[] words) => string.Join(' ', words
+        .Where(w => !_settings.ColorWords.ContainsKey(w) && !_toColor.ContainsKey(w))
+        .DefaultIfEmpty(string.Join(' ', words)));
+
+    /// <summary>前に選ばれた種類に足す点数。同じ言葉なら最大1、似た言葉なら似ているほど大きい。</summary>
+    private Dictionary<string, double> GetLearnedBonuses(float[] vector)
+    {
+        var bonuses = new Dictionary<string, double>(StringComparer.Ordinal);
+        lock (_memoryLock)
+        {
+            foreach (var group in _memory.Entries.GroupBy(e => e.Query, StringComparer.Ordinal))
+            {
+                var similarity = VectorMath.Dot(vector, _memoryVectors[group.Key]);
+                if (similarity <= SimilarLine)
+                {
+                    continue;
+                }
+                var strength = Math.Min((similarity - SimilarLine) / (1 - SimilarLine), 1);
+                var total = (double)group.Sum(e => e.Count);
+                var order = 0;
+                foreach (var entry in group)
+                {
+                    // 違う種類が選ばれたことがあれば回数で分ける。同じ回数なら新しいほうを上にする
+                    var bonus = strength * entry.Count / total + ++order * 0.000001;
+                    bonuses[entry.Category] = Math.Max(bonuses.GetValueOrDefault(entry.Category), bonus);
+                }
+            }
+        }
+        return bonuses;
+    }
+
+    private CategorySuggestion MakeSuggestion(string category, string[] words, bool isLearned)
     {
         // 「貼るやつ ピンク」なら、使える「ピンク」を残して「付箋 ピンク」にする
         List<string> next = [category];
@@ -121,7 +215,7 @@ public sealed class ProductSearch : IDisposable
                 count = narrowed;
             }
         }
-        return new CategorySuggestion(category, string.Join(' ', next), count);
+        return new CategorySuggestion(category, string.Join(' ', next), count, isLearned);
     }
 
     public void Dispose() => _embedder.Dispose();

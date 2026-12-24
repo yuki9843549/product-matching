@@ -34,6 +34,11 @@ public sealed class MainViewModel : Observable, IDisposable
 {
     private const string All = "すべて";
 
+    /// <summary>検索で覚えた言葉の保存先（利用者ごと）。</summary>
+    private static readonly string MemoryPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "ProductMatcher", "search_memory.json");
+
     private static readonly string[] SampleOrders =
     [
         "トナー　5KT 990H　マゼンタ",
@@ -68,7 +73,7 @@ public sealed class MainViewModel : Observable, IDisposable
         {
             _selectedRow?.Choose(product);
             return _selectedRow is not null;
-        });
+        }, _dialogs.Confirm);
     }
 
     public Command PasteCommand { get; }
@@ -131,7 +136,7 @@ public sealed class MainViewModel : Observable, IDisposable
         try
         {
             var engine = Task.Run(() => MatchEngine.Load(assetsFolder));
-            var search = Task.Run(() => ProductSearch.Load(assetsFolder));
+            var search = Task.Run(() => ProductSearch.Load(assetsFolder, MemoryPath));
             _engine = await engine;
             Search.Start(await search);
             Message = "準備ができました。注文を貼り付けるか、CSVを開いてください。";

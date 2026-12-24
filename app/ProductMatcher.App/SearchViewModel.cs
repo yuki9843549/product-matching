@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using ProductMatcher.Core;
 
 namespace ProductMatcher.App;
@@ -6,7 +7,8 @@ namespace ProductMatcher.App;
 /// <summary>「もしかして」に出す商品の種類。押すと、その種類の商品を探し直す。</summary>
 public sealed class SuggestionButton(CategorySuggestion suggestion, Action<string> search)
 {
-    public string Label { get; } = $"{suggestion.NextText}（{suggestion.Count}件）";
+    public string Label { get; } = (suggestion.IsLearned ? "★ " : "")
+        + $"{suggestion.NextText}（{suggestion.Count}件）";
     public Command SelectCommand { get; } = new(() =>
     {
         search(suggestion.NextText);
@@ -22,6 +24,7 @@ public sealed class SearchViewModel : Observable, IDisposable
     private const string Guide = "商品名・型番・使い道で探せます。\n例：「A4 ピンク」「貼ってはがせる紙」";
 
     private readonly Func<Product, bool> _assign;
+    private readonly Func<string, bool> _confirm;
     private ProductSearch? _search;
     private string _text = "";
     private string _message = Guide;
@@ -29,20 +32,29 @@ public sealed class SearchViewModel : Observable, IDisposable
     private bool _hasTarget;
     private Product? _selected;
     private int _version;
+    private string? _unknownText;       // 商品名では見つからなかった、最後の検索語
+    private bool _isTargetChanged;
 
     /// <param name="assign">選んだ商品を注文の行に設定する処理。設定できたらtrueを返す。</param>
-    public SearchViewModel(Func<Product, bool> assign)
+    /// <param name="confirm">利用者に確認する処理。</param>
+    public SearchViewModel(Func<Product, bool> assign, Func<string, bool> confirm)
     {
         _assign = assign;
+        _confirm = confirm;
+        ForgetCommand = new Command(ForgetAsync, () => HasLearned);
         AssignCommand = new Command(AssignAsync, () => _hasTarget && _selected is not null);
         SetTarget(null);
     }
 
     public Command AssignCommand { get; }
+    public Command ForgetCommand { get; }
     public ObservableCollection<Product> Products { get; } = [];
     public ObservableCollection<SuggestionButton> Suggestions { get; } = [];
     public bool IsReady => _search is not null;
     public bool HasSuggestions => Suggestions.Count > 0;
+    public string SuggestionTitle { get; private set; } = "";
+    public bool HasLearned => _search?.LearnedCount > 0;
+    public string LearnedLabel => $"覚えた言葉を消す（{_search?.LearnedCount ?? 0}件）";
     public bool IsTextEmpty => _text.Length == 0;
     public string Message { get => _message; private set => Set(ref _message, value); }
     public string TargetLabel { get => _targetLabel; private set => Set(ref _targetLabel, value); }
@@ -52,11 +64,12 @@ public sealed class SearchViewModel : Observable, IDisposable
         get => _text;
         set
         {
-            if (Set(ref _text, value ?? ""))
+            // 別の行に移ってから入力し直したら、前の検索語とは関係がない
+            if (_isTargetChanged && value != _text)
             {
-                Raise(nameof(IsTextEmpty));
-                _ = SearchAsync(WaitMilliseconds);
+                _unknownText = null;
             }
+            ChangeText(value ?? "");
         }
     }
 
@@ -76,25 +89,76 @@ public sealed class SearchViewModel : Observable, IDisposable
     {
         _search = search;
         Raise(nameof(IsReady));
+        RefreshLearned();
     }
 
     /// <summary>商品を設定する相手の行を知らせる。</summary>
     public void SetTarget(OrderRow? row)
     {
         _hasTarget = row is not null;
+        _isTargetChanged = true;
         TargetLabel = row is null ? "一覧で行を選ぶと設定できます" : $"No.{row.Number} に設定";
         AssignCommand.Refresh();
     }
 
     public void Dispose() => _search?.Dispose();
 
-    private Task AssignAsync()
+    private void ChangeText(string text)
     {
-        if (_selected is { } product && _assign(product))
+        if (Set(ref _text, text, nameof(Text)))
         {
-            Message = $"設定しました: {product.Name}";
+            Raise(nameof(IsTextEmpty));
+            _ = SearchAsync(WaitMilliseconds);
+        }
+    }
+
+    private async Task AssignAsync()
+    {
+        if (_selected is not { } product || !_assign(product))
+        {
+            return;
+        }
+        Message = $"設定しました: {product.Name}";
+        if (_unknownText is not { } text || _search is not { } search)
+        {
+            return;
+        }
+        _unknownText = null;
+        try
+        {
+            await Task.Run(() => search.Remember(text, product.Category));
+            Message += $"\n「{text}」は「{product.Category}」と覚えました。";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Message += $"\n覚えた言葉を保存できませんでした: {e.Message}";
+        }
+        RefreshLearned();
+    }
+
+    private Task ForgetAsync()
+    {
+        if (_search is { } search && _confirm("検索で覚えた言葉をすべて消しますか？"))
+        {
+            try
+            {
+                search.ForgetAll();
+                Message = "覚えた言葉を消しました。";
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Message = $"覚えた言葉を消せませんでした: {e.Message}";
+            }
+            RefreshLearned();
         }
         return Task.CompletedTask;
+    }
+
+    private void RefreshLearned()
+    {
+        Raise(nameof(HasLearned));
+        Raise(nameof(LearnedLabel));
+        ForgetCommand.Refresh();
     }
 
     private async Task SearchAsync(int wait)
@@ -113,6 +177,15 @@ public sealed class SearchViewModel : Observable, IDisposable
             if (version == _version)
             {
                 Show(result);
+                if (text.Trim().Length == 0)
+                {
+                    _unknownText = null;
+                }
+                else if (HasSuggestions)
+                {
+                    _unknownText = text.Trim();
+                    _isTargetChanged = false;
+                }
             }
         }
         catch (Exception e) when (version == _version)
@@ -133,8 +206,11 @@ public sealed class SearchViewModel : Observable, IDisposable
         Suggestions.Clear();
         foreach (var suggestion in result.Suggestions)
         {
-            Suggestions.Add(new SuggestionButton(suggestion, text => Text = text));
+            Suggestions.Add(new SuggestionButton(suggestion, ChangeText));
         }
+        SuggestionTitle = result.Suggestions.Any(s => s.IsLearned)
+            ? "もしかして（★は前に選んだ種類）" : "もしかして";
+        Raise(nameof(SuggestionTitle));
         Raise(nameof(HasSuggestions));
         Message = result.Products.Count > MaxProducts
                 ? $"{result.Products.Count}件のうち、{MaxProducts}件を表示しています。言葉を足すと絞り込めます。"

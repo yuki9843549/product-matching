@@ -168,7 +168,7 @@
 
                 <StackPanel DockPanel.Dock="Top" Margin="0,10,0,0"
                             Visibility="{Binding HasSuggestions, Converter={StaticResource ShowWhenTrue}}">
-                    <TextBlock Text="もしかして" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <TextBlock Text="{Binding SuggestionTitle}" FontWeight="SemiBold" Margin="0,0,0,6" />
                     <ItemsControl ItemsSource="{Binding Suggestions}" Focusable="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -180,6 +180,11 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </StackPanel>
+
+                <Button DockPanel.Dock="Bottom" Content="{Binding LearnedLabel}" Command="{Binding ForgetCommand}"
+                        Background="Transparent" BorderThickness="0" Foreground="#52606D" FontSize="12"
+                        Padding="4" Margin="0,8,0,0" HorizontalAlignment="Right"
+                        Visibility="{Binding HasLearned, Converter={StaticResource ShowWhenTrue}}" />
 
                 <Button DockPanel.Dock="Bottom" Content="{Binding TargetLabel}" Command="{Binding AssignCommand}"
                         Style="{StaticResource ToolButton}" Margin="0,12,0,0" />

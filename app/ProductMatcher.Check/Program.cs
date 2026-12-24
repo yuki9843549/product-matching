@@ -103,7 +103,37 @@ bool CheckSearch()
             ? $"{result.Products.Count}件（{result.Products[0].Name} など）"
             : "もしかして " + string.Join(" / ", result.Suggestions.Select(s => $"{s.NextText}（{s.Count}件）"))));
     }
-    return same == cases.Count;
+    return same == cases.Count && CheckMemory();
+}
+
+bool CheckMemory()
+{
+    // 選んだ結果を覚え、開き直しても、同じ言葉と似た言葉で上に出るかを確かめる
+    var path = Path.Combine(Path.GetTempPath(), $"search_memory_check_{Guid.NewGuid():N}.json");
+    string First(ProductSearch s, string text) => s.Search(text).Suggestions[0].Category;
+    try
+    {
+        string before;
+        using (var search = ProductSearch.Load(assets, path))
+        {
+            before = First(search, "サインするやつ");
+            search.Remember("サインするやつ 黒", "ボールペン");
+        }
+        using var reopened = ProductSearch.Load(assets, path);
+        var same = First(reopened, "サインするやつ");
+        var similar = First(reopened, "サインするもの");
+        var other = First(reopened, "郵便");
+        Console.WriteLine("\n=== 選んだ結果の記憶 ===");
+        Console.WriteLine($"「サインするやつ」の1番目: 覚える前 {before} → 覚えた後 {same}");
+        Console.WriteLine($"似た言葉「サインするもの」: {similar} / 関係のない言葉「郵便」: {other}");
+        var isOk = same == "ボールペン" && similar == "ボールペン" && other == "封筒";
+        Console.WriteLine(isOk ? "記憶の動きは正常です！" : "[注意] 記憶の動きが想定と違います。");
+        return isOk;
+    }
+    finally
+    {
+        File.Delete(path);
+    }
 }
 
 internal sealed record TokenizerCase(string Text, int[] Ids);
